@@ -34,3 +34,8 @@ With GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BUZZ_PUBLIC_URL and BUZZ_GOOGLE_EMA
 
 ## Reading results
 A phone resting loosely can add its own resonance. Compare drives only on the same road, phone position and speed. The numbers do not show a cause.
+
+## Licence
+Buzz Lab is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may read, run, change and share it for personal, hobby, research, educational or charitable use.
+
+Any commercial use needs a separate commercial licence. That includes selling it, putting it in a paid product or service, or using it inside a business. To ask for one, open an issue or contact [@thomasmillercf](https://github.com/thomasmillercf).
