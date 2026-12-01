@@ -100,6 +100,11 @@ fun MainActivity.go(i: Intent?) {
         finishSignIn(back)
         return
     }
+    if (i.action == Intent.ACTION_VIEW && back?.scheme == "buzzlab" && back.host == "invite") {
+        i.data = null
+        joinByInvite(back)
+        return
+    }
     val tab = i.getStringExtra("tab")
     if (tab == "sync") {
         if (RecService.live == null) {

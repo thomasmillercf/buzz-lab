@@ -184,6 +184,9 @@ class SyncJob : JobService() {
         }
 
         /** The phone's own key once signed in with Google, else the typed user name and password. */
+        /** Whether uploads carry where the car went. Off, they still carry speed, which is all the results need. */
+        @JvmStatic fun sendRoutes(ui: SharedPreferences) = ui.getBoolean("sendPos", true)
+
         @JvmStatic fun auth(ui: SharedPreferences): String = ui.getString("tok", "").orEmpty().takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
             ?: "Basic " + Base64.encodeToString("${ui.getString("su", "")}:${ui.getString("sp", "")}".toByteArray(), Base64.NO_WRAP)
 
@@ -262,7 +265,7 @@ class SyncJob : JobService() {
                     at++
                     progress(c, "Preparing $at of $total", -1)
                     try {
-                        FileOutputStream(zip).use { Io.export(st, listOf(m), it, true) }
+                        FileOutputStream(zip).use { Io.export(st, listOf(m), it, sendRoutes(ui)) }
                     } catch (e: Exception) {
                         flag(st, m, "syncErr", "Couldn't read this drive: ${e.message}")
                         bad++

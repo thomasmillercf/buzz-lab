@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import android.widget.EditText
+import android.widget.LinearLayout
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -22,6 +24,182 @@ import kotlin.concurrent.thread
 
 /** Signed in with Google rather than a typed user name and password. */
 fun MainActivity.signedIn() = pref("tok").isNotEmpty()
+
+/** Joined by a phone-only invite: uploads, and sees only its own drives on the server. No sharing. */
+fun MainActivity.guest() = signedIn() && ui.getBoolean("guest", false)
+
+/** Sharing needs full access to the server, which a phone joined by invite doesn't have. True when refused. */
+fun MainActivity.noShareForGuest(): Boolean {
+    if (guest()) toast("Sharing links needs a full account on the server. Ask its owner to share for you.", true)
+    return guest()
+}
+
+/**
+ * buzzlab://invite?code=...&server=... from a phone-only invite page: swaps the invite's code for this
+ * phone's own key, with nothing to type. A server other than the app's own is asked about first, so a
+ * link can't quietly send drives somewhere unexpected.
+ */
+fun MainActivity.joinByInvite(link: Uri) {
+    val code = link.getQueryParameter("code").orEmpty()
+    val base = link.getQueryParameter("server").orEmpty().trimEnd('/').ifEmpty { Scenes.SERVER }
+    val host = runCatching { Uri.parse(base).host }.getOrNull().orEmpty()
+    if (code.isEmpty() || !base.startsWith("https://") || host.isEmpty()) {
+        toast("That invite link is broken. Ask for a new one.", true)
+        return
+    }
+    if (signedIn() || SyncJob.ready(this)) {
+        AlertDialog.Builder(this)
+            .setMessage("This phone is already connected to ${Uri.parse(url()).host ?: url()}. Sign out in Settings first, then open the invite again.")
+            .setPositiveButton("OK", null)
+            .show()
+        return
+    }
+    if (host == Uri.parse(Scenes.SERVER).host) {
+        claimInvite(base, code)
+        return
+    }
+    AlertDialog.Builder(this)
+        .setTitle("Connect to $host?")
+        .setMessage("Drives you record will be uploaded to $host. Only do this if you trust whoever sent the invite.")
+        .setPositiveButton("Connect") { _, _ -> claimInvite(base, code) }
+        .setNegativeButton("Cancel", null)
+        .show()
+}
+
+private fun MainActivity.routesChosen(send: Boolean) {
+    ui.edit().putBoolean("sendPos", send).apply()
+    toast(if (send) "Routes will be uploaded with your drives." else "Routes stay on this phone.", true)
+    SyncJob.schedule(this)
+    setUpCar()
+}
+
+/** After joining by invite: name the car, say where the phone sits, then offer automatic recording. Each step can be skipped. */
+private fun MainActivity.setUpCar() {
+    if (cars().isNotEmpty()) {
+        setUpPlace()
+        return
+    }
+    val f = EditText(this).apply {
+        setText("My car")
+        selectAll()
+        setSingleLine()
+    }
+    val box = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0) }
+    box.addView(f, LinearLayout.LayoutParams(-1, -2))
+    AlertDialog.Builder(this)
+        .setTitle("What car is this?")
+        .setMessage("Just a name, so your drives are grouped. Make and model is fine.")
+        .setView(box)
+        .setCancelable(false)
+        .setPositiveButton("Next") { _, _ ->
+            val c = JSONObject().put("id", "c${System.currentTimeMillis()}").put("name", f.text.toString().trim().ifEmpty { "My car" })
+                .put("reg", "").put("tyre", "")
+            runCatching { st.putCar(c) }
+            ui.edit().putString("car", c.getString("id")).apply()
+            setUpPlace()
+        }
+        .show()
+}
+
+private fun MainActivity.setUpPlace() {
+    var pick = MainActivity.PLACES.indexOf("Console, taped").coerceAtLeast(0)
+    AlertDialog.Builder(this)
+        .setTitle("Where will the phone sit?")
+        .setSingleChoiceItems(MainActivity.PLACES, pick) { _, i -> pick = i }
+        .setCancelable(false)
+        .setPositiveButton("Next") { _, _ ->
+            ui.edit().putInt("place", pick).apply()
+            show("home")
+            if (ui.getBoolean("auto", false)) return@setPositiveButton
+            AlertDialog.Builder(this)
+                .setTitle("Record by itself?")
+                .setMessage(
+                    "Buzz Lab can start recording when Android Auto connects, and save and upload the drive when it disconnects. " +
+                        "Android will ask for location and notifications next. You can change this in Settings.",
+                )
+                .setPositiveButton("Turn on") { _, _ -> autoToggle() }
+                .setNegativeButton("Not now") { _, _ -> toast("You can record by hand from Home, or turn this on in Settings.", true) }
+                .show()
+        }
+        .show()
+}
+
+/** Settings: whether uploads include where the car went. Drives already uploaded keep what they were sent with. */
+fun MainActivity.routesButton() {
+    val on = SyncJob.sendRoutes(ui)
+    button(
+        "Upload routes: ${if (on) "on" else "off"}",
+        if (on) {
+            "Drives are uploaded with where you drove. Tap to keep routes on this phone."
+        } else {
+            "Where you drove stays on this phone; speed and results are still uploaded. Tap to share routes too."
+        },
+    ) {
+        if (on) {
+            ui.edit().putBoolean("sendPos", false).apply()
+            toast("Routes stay on this phone from now on. Drives already uploaded keep theirs.", true)
+            settings()
+        } else {
+            AlertDialog.Builder(this)
+                .setMessage("Upload where you drove with each new drive? Routes show where you go, and where you live.")
+                .setPositiveButton("Share routes") { _, _ ->
+                    ui.edit().putBoolean("sendPos", true).apply()
+                    settings()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+}
+
+private fun MainActivity.claimInvite(base: String, code: String) {
+    toast("Connecting…")
+    val name = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+    thread {
+        var err = ""
+        var o = JSONObject()
+        try {
+            val h = URL("$base/auth/app/invite").openConnection() as HttpURLConnection
+            h.connectTimeout = 15000
+            h.readTimeout = 30000
+            h.instanceFollowRedirects = false
+            h.requestMethod = "POST"
+            h.doOutput = true
+            h.setRequestProperty("Content-Type", "application/json")
+            h.outputStream.use { it.write(JSONObject().put("code", code).put("name", name).toString().toByteArray()) }
+            val ok = h.responseCode == 200
+            val body = (if (ok) h.inputStream else h.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+            h.disconnect()
+            o = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+            if (!ok) err = o.optString("error").ifEmpty { "Server said ${h.responseCode}" }
+        } catch (x: Exception) {
+            err = "No connection: ${SyncJob.why(x)}"
+        }
+        runOnUiThread {
+            if (err.isNotEmpty() || o.optString("token").isEmpty()) {
+                toast("Couldn't connect. ${err.replaceFirstChar { it.uppercase() }}", true)
+                return@runOnUiThread
+            }
+            // routes stay on the phone until chosen otherwise, and nothing uploads before the choice
+            ui.edit().putString("url", base).putString("tok", o.optString("token")).putString("email", Uri.parse(base).host ?: base)
+                .putBoolean("guest", true).putBoolean("sendPos", false).remove("su").remove("sp").putBoolean("welcomed", true).commit()
+            show("home")
+            val host = Uri.parse(base).host
+            AlertDialog.Builder(this)
+                .setTitle("Connected. Share where you drive?")
+                .setMessage(
+                    "Drives you record now upload to $host by themselves.\n\n" +
+                        "Where you drove can stay on this phone. The vibration results don't need it: speed is always sent, " +
+                        "positions never are unless you choose to. Routes would show where you go, and where you live.\n\n" +
+                        "You can change this any time in Settings.",
+                )
+                .setCancelable(false)
+                .setPositiveButton("Keep routes on my phone") { _, _ -> routesChosen(false) }
+                .setNegativeButton("Share routes too") { _, _ -> routesChosen(true) }
+                .show()
+        }
+    }
+}
 
 /** On Home while offline: an invitation to sign in, unless put off with Not now. True when shown. */
 fun MainActivity.signInCard(): Boolean {
@@ -56,6 +234,8 @@ fun MainActivity.welcome() {
     }
     val laterOption = if (canSignInWithGoogle) "sign in" else "set up a server"
     button("Skip, offline only", "Everything stays on this phone. You can $laterOption later in Settings.") { done(false) }
+    text("", 8)
+    note("Got an invite link? Go back to it and tap Open Buzz Lab. There's nothing to sign in to.", 14)
 }
 
 private fun MainActivity.done(signedIn: Boolean) {
@@ -201,6 +381,7 @@ fun MainActivity.signOut() {
         .setTitle("Sign out")
         .setMessage(
             "Nothing more is uploaded after this. Drives already on the server stay there." +
+                (if (guest()) " To connect again you'll need a new invite." else "") +
                 if (n > 0) "\n\nKeep the $n ${if (n == 1) "drive" else "drives"} on this phone, or delete ${if (n == 1) "it" else "them"}?" else "",
         )
         .setPositiveButton(if (n > 0) "Keep on phone" else "Sign out") { _, _ -> endSession(false) }
@@ -245,7 +426,7 @@ private fun MainActivity.endSession(wipe: Boolean) {
         }
     }
     getSystemService(JobScheduler::class.java).cancel(SyncJob.ID)
-    ui.edit().remove("url").remove("tok").remove("email").remove("su").remove("sp").commit()
+    ui.edit().remove("url").remove("tok").remove("email").remove("guest").remove("su").remove("sp").commit()
     if (wipe) {
         for (m in st.list()) st.delDrive(m.optString("id"))
         for (c in st.cars().objects()) st.delCar(c.optString("id"))

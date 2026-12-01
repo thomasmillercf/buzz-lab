@@ -25,6 +25,7 @@ private fun JSONObject.shareable() = !optBoolean("recording") && optLong("end") 
 
 /** Share these drives, if the server has them. */
 fun MainActivity.shareThese(ds: List<JSONObject>, title: String, view: JSONObject?, back: () -> Unit) {
+    if (noShareForGuest()) return
     if (!SyncJob.ready(this)) {
         toast("Set up the server first, in the menu on Home.", true)
         return
@@ -74,6 +75,7 @@ fun problem(code: Int, body: String): String = when (code) {
 
 /** Choose drives, title, PIN and how long the link lasts. */
 fun MainActivity.sharePage(pre: Set<String>? = null, title: String? = null, view: JSONObject? = null, back: () -> Unit = { show("home") }) {
+    if (noShareForGuest()) return
     page("Share results", back)
     note(
         "Makes a web link to the results you tick. It shows charts, comparisons and the drive list. It never shows positions, plates, notes or raw readings. " +
@@ -145,6 +147,7 @@ private fun MainActivity.pinOk(p: String): Boolean {
 
 /** Share one drive in one step. The route map is optional because it shows where you drove. */
 fun MainActivity.shareOne(m: JSONObject) {
+    if (noShareForGuest()) return
     if (m.optString("syncedPos") != url()) {
         toast("This drive isn't on the server yet. Sync, then share.", true)
         return
@@ -208,6 +211,7 @@ private fun MainActivity.shared(link: String, pin: Boolean) {
 
 /** Links made so far. Tap one to cancel it. */
 fun MainActivity.linksPage(back: () -> Unit = { sharePage() }) {
+    if (noShareForGuest()) return
     linksBack = back
     page("Links", back)
     val w = note("Loading...", 15)

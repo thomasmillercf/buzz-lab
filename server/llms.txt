@@ -11,8 +11,16 @@ POST /api/upload                   body is an app export zip. Sending a drive ag
 POST /api/shares                    {title, drives:[ids], days, pin?} makes a read-only public link; the key is returned once
 GET /api/shares                     links, and how often each was opened
 DELETE /api/shares/{id}             cancels a link
+GET /app/latest.json               the newest app build here: {versionCode, versionName, sha256, url}. Fixed address, for updates
+GET /app/latest.apk                that build. Both work with any login, a phone joined by invite included
 GET /api/export.zip                everything: the SQLite database and all raw uploads
 DELETE /api/drives/{id}            removes a drive and its raw readings
+GET /api/invites                   owners only (web session): invite links and who accepted them
+POST /api/invites                  owners only: {label, days 1-30, kind} makes a one-use link /i/{key}; the key is returned once.
+                                   kind "google" (default): full access after a Google sign-in. kind "app": phone only, no sign-in;
+                                   the link offers /i/{key}/app.apk and buzzlab://invite, and POST /auth/app/invite {code, name}
+                                   swaps the key once for a guest phone key that can upload and see, download and delete only its own drives
+DELETE /api/invites/{id}           owners only: cancels an invite, and removes access for whoever accepted it
 
 Filters for drives and average: car (id or name), place, auto (true: started by itself, false: started by hand), from and to (YYYY-MM-DD, UTC, inclusive), min_mph and max_mph (0 to 80, steps of 5, default 10 to 80).
 

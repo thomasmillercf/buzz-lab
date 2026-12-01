@@ -392,5 +392,5 @@ func (s *server) dashData(w http.ResponseWriter, r *http.Request) {
 	if id != "" {
 		t = tripFor(s, []string{id}, out, true)
 	}
-	writeJSON(w, 200, map[string]any{"title": "Buzz Lab", "user": who, "drives": out, "view": nil, "trip": t})
+	writeJSON(w, 200, map[string]any{"title": "Buzz Lab", "user": who, "owner": s.owner(who), "drives": out, "view": nil, "trip": t})
 }

@@ -24,17 +24,17 @@ CREATE TABLE IF NOT EXISTS appcodes(code TEXT PRIMARY KEY,challenge TEXT NOT NUL
 
 var challengeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-// allowed is false once an address leaves the allowlist, which ends its sessions and app keys too.
-func (s *server) allowed(email string) bool { return s.google != nil && s.google.emails[email] }
-
-// deviceEmail returns who an app key belongs to.
+// deviceEmail returns who an app key belongs to: an email, or guestPrefix and an invite id for a guest phone.
 func (s *server) deviceEmail(r *http.Request) (string, bool) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(tok) != 43 {
 		return "", false
 	}
 	var e string
-	if s.db.QueryRow(`SELECT email FROM devices WHERE token=?`, hashToken(tok)).Scan(&e) != nil || !s.allowed(e) {
+	if s.db.QueryRow(`SELECT email FROM devices WHERE token=?`, hashToken(tok)).Scan(&e) != nil {
+		return "", false
+	}
+	if strings.HasPrefix(e, guestPrefix) && !s.guestOpen(e) || !strings.HasPrefix(e, guestPrefix) && !s.allowed(e) {
 		return "", false
 	}
 	s.db.Exec(`UPDATE devices SET used=? WHERE token=?`, time.Now().UnixMilli(), hashToken(tok))

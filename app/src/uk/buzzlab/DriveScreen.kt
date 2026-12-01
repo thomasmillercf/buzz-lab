@@ -43,6 +43,7 @@ fun MainActivity.drive(m: JSONObject) {
                 show("feel")
             },
             "How it felt" to { rate(m) { findDrive(id)?.let { drive(it) } ?: history() } },
+            "Change car or phone position" to { relabel(m) { findDrive(id)?.let { drive(it) } ?: history() } },
             "Export" to { export(listOf(m)) },
             "Delete" to {
                 ask("Delete this drive? This can't be undone.$notOnServer") {
@@ -242,6 +243,7 @@ private fun MainActivity.feelForm(m: JSONObject, d: Dsp?, w: TextView, after: ()
         paint()
     }
     if (shown == 0) note("There wasn't enough steady driving to ask about.", 15)
+    val applyLabel = labelPickers(m)
     val noteBox = field("Note (optional, stays off shared links)", m.optString("note"))
     primary(
         button("Save") {
@@ -251,6 +253,7 @@ private fun MainActivity.feelForm(m: JSONObject, d: Dsp?, w: TextView, after: ()
                     val feel = JSONObject()
                     pick.forEach { (k, v) -> feel.put(k, v) }
                     n.put("feel", feel).put("note", noteBox.text.toString().trim())
+                    applyLabel(n)
                     n.remove("syncedPos")
                     n.remove("syncErr")
                     st.saveMeta(n)
@@ -292,4 +295,70 @@ private fun MainActivity.spread(d: Dsp, other: Dsp?, otherName: String?) {
             String.format(Locale.UK, "Typically the strong windows are %.1f times the quiet ones, so it is %s.", r, how) +
             (if (other == null) "" else " Grey: $otherName."),
     )
+}
+
+/** Car and phone-position pickers for a drive recorded with the wrong ones picked. Call the result on the drive's meta to apply them. */
+private fun MainActivity.labelPickers(m: JSONObject): (JSONObject) -> Boolean {
+    val cs = cars()
+    var carPick = idx(cs, m.optString("car"))
+    if (cs.size > 1) {
+        note("Car", 14)
+        spinner(names(cs), carPick) { carPick = it }
+    }
+    val places = placesFor(m.optString("place"))
+    var placePick = places.indexOf(m.optString("place")).coerceAtLeast(0)
+    note("Where the phone sat", 14)
+    spinner(places, placePick) { placePick = it }
+    return { n -> relabelMeta(n, cs.getOrNull(carPick), places[placePick]) }
+}
+
+/** The standard phone positions, with a drive's own one first if it isn't among them. */
+fun placesFor(current: String): List<String> {
+    val places = MainActivity.PLACES.toMutableList()
+    if (current.isNotEmpty() && current !in places) places.add(0, current)
+    return places
+}
+
+/**
+ * Puts a new car and phone position on a drive's meta. A different car brings its own tyre size, which the
+ * wheel-speed lines use. Returns true if anything changed; the caller then saves it and lets it sync again.
+ */
+fun relabelMeta(n: JSONObject, car: JSONObject?, place: String): Boolean {
+    var changed = false
+    if (place != n.optString("place")) {
+        n.put("place", place)
+        changed = true
+    }
+    if (car != null && car.optString("id") != n.optString("car")) {
+        n.put("car", car.optString("id")).put("tyre", car.optString("tyre"))
+        changed = true
+    }
+    return changed
+}
+
+/** Just the car and phone position, without the feel questions. */
+fun MainActivity.relabel(m: JSONObject, after: () -> Unit) {
+    page("Change car or phone position", after)
+    note("For a drive recorded with the wrong car or phone position picked. The change goes to the server at the next sync.", 15)
+    val applyLabel = labelPickers(m)
+    primary(
+        button("Save") {
+            try {
+                val n = findDrive(m.optString("id"))
+                if (n != null) {
+                    if (applyLabel(n)) {
+                        n.remove("syncedPos")
+                        n.remove("syncErr")
+                        st.saveMeta(n)
+                        SyncJob.schedule(this)
+                    }
+                    toast("Saved")
+                }
+            } catch (e: Exception) {
+                toast(e.toString(), true)
+            }
+            after()
+        },
+    )
+    quiet(button("Cancel") { after() })
 }

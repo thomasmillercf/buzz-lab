@@ -8,5 +8,6 @@
         <item name="android:navigationBarColor">#01131D</item>
         <item name="android:windowSplashScreenBackground">@color/deep</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_fg</item>
+        
     </style>
 </resources>

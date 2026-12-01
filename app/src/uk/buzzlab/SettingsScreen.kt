@@ -26,19 +26,23 @@ fun MainActivity.settings() {
     section("Server")
     button("Sync", syncLine().replaceFirst(Regex("^\\S+\\s+"), "")) { syncPage { settings() } }
     when {
+        guest() -> note("Connected to ${pref("email")} by invite. Drives upload by themselves; you see only your own.", 15)
         signedIn() -> note("Signed in as ${pref("email")}", 15)
         server -> button("Server settings", url()) { syncSetup() }
         Scenes.SERVER.isNotEmpty() -> button("Sign in with Google", "Offline only now. Sign in to back up drives and see them on the web.") { signIn() }
         else -> button("Server settings", "Not set up. Drives stay on this phone.") { syncSetup() }
     }
     if (!signedIn() && server && Scenes.SERVER.isNotEmpty()) button("Sign in with Google instead", "Use your Google account instead of a password") { signIn() }
+    if (server) routesButton()
     if (server) button("Download drives from the server", "Any that aren't on this phone, for a new phone or after deleting") { offerRestore(false) }
     if (server) quiet(button("Sign out") { signOut() })
-    if (server) {
+    if (server && !guest()) {
         section("Sharing")
         button("Share results", "Make a link to drives you choose") { sharePage(null, null, null) { settings() } }
         button("Links already made", "See or cancel them") { linksPage { settings() } }
     }
+
+    if (server) button("Check for updates", "You have Buzz Lab ${version()}. Updates come from your server.") { checkUpdate(false) }
 
     section("Your data")
     button("Full export", "Everything on this phone, including positions and plates") { fullExport() }
@@ -94,7 +98,7 @@ fun MainActivity.settings() {
 
 private fun MainActivity.section(s: String) = text(s, 14, true, MU).apply { isAccessibilityHeading = true }
 
-private fun MainActivity.autoToggle() {
+fun MainActivity.autoToggle() {
     if (ui.getBoolean("auto", false)) {
         ui.edit().putBoolean("auto", false).apply()
         if (RecService.svc != null) startService(Intent(this, RecService::class.java).setAction(RecService.UNWATCH))

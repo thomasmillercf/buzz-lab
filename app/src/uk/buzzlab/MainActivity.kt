@@ -111,6 +111,7 @@ class MainActivity : Activity() {
         startWatching()
         show(b?.getString("tab", "home") ?: "home")
         if (b == null) go(intent)
+        if (b == null) maybeCheckUpdate()
         if (b == null && !ui.getBoolean("welcomed", false) && intent?.data == null) {
             // people who set a server up before this screen existed have already chosen
             if (SyncJob.ready(this) || st.list().isNotEmpty()) ui.edit().putBoolean("welcomed", true).apply() else welcome()

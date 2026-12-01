@@ -89,7 +89,7 @@ private fun MainActivity.askAboutLastDrive() {
 
 private fun MainActivity.homeMenu(at: View) {
     val items = LinkedHashMap<String, () -> Unit>()
-    if (SyncJob.ready(this) && st.list().isNotEmpty()) items["Share results"] = { sharePage() }
+    if (SyncJob.ready(this) && !guest() && st.list().isNotEmpty()) items["Share results"] = { sharePage() }
     items["Settings"] = { settings() }
     popup(at, items)
 }

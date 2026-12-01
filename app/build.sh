@@ -39,4 +39,7 @@ cp $O/base.apk $O/unsigned.apk
 (cd $O && jar uf unsigned.apk classes.dex)
 $BT/zipalign -f 4 $O/unsigned.apk $O/aligned.apk
 $BT/apksigner sign --ks .keys/buzzlab.ks --ks-pass pass:android --out $O/buzzlab.apk $O/aligned.apk
+# what the server's /app/latest.json reports, so phones can tell an update is there (backend/update.go)
+vc=$(grep -o 'android:versionCode="[0-9]*"' AndroidManifest.xml | grep -o '[0-9]*'); vn=$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | cut -d'"' -f2)
+printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' "$vc" "$vn" "$(sha256sum $O/buzzlab.apk | cut -d' ' -f1)" > $O/buzzlab.json
 ls -la $O/buzzlab.apk

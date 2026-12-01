@@ -84,7 +84,7 @@ func open(dir string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS cars(id TEXT PRIMARY KEY,name TEXT NOT NULL,tyre TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY,car TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,place TEXT NOT NULL,note TEXT NOT NULL,tyre TEXT NOT NULL,stats TEXT NOT NULL,marks TEXT NOT NULL DEFAULT '',uploaded INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS drives_car ON drives(car,start);` + shareSchema + sessionSchema + deviceSchema)
+CREATE INDEX IF NOT EXISTS drives_car ON drives(car,start);` + shareSchema + sessionSchema + deviceSchema + inviteSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +101,14 @@ CREATE INDEX IF NOT EXISTS drives_car ON drives(car,start);` + shareSchema + ses
 	if _, e := db.Exec(`ALTER TABLE drives ADD COLUMN feel TEXT NOT NULL DEFAULT ''`); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 		return nil, e
 	}
+	// device: the guest phone that uploaded a drive (guest.go), '' for everyone with full access
+	if _, e := db.Exec(`ALTER TABLE drives ADD COLUMN device TEXT NOT NULL DEFAULT ''`); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+		return nil, e
+	}
+	// kind: 'google' gives full access after a Google sign-in, 'app' a guest phone key (guest.go)
+	if _, e := db.Exec(`ALTER TABLE invites ADD COLUMN kind TEXT NOT NULL DEFAULT 'google'`); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+		return nil, e
+	}
 	return db, nil
 }
 
@@ -112,7 +120,14 @@ func (s *server) auth(h http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		if _, ok := s.deviceEmail(r); ok { // a phone signed in with Google
+		if e, ok := s.deviceEmail(r); ok { // a phone signed in with Google, or a guest phone from an invite
+			if strings.HasPrefix(e, guestPrefix) {
+				if !guestMay(r) {
+					fail(w, http.StatusForbidden, "a phone joined by invite can only upload and see its own drives")
+					return
+				}
+				r = withGuest(r, e)
+			}
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -221,7 +236,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "not a zip")
 		return
 	}
-	ids, err := s.ingest(z)
+	ids, err := s.ingest(z, guest(r))
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -250,7 +265,9 @@ func readZip(z *zip.Reader, name string, limit int64) ([]byte, error) {
 	return b, err
 }
 
-func (s *server) ingest(z *zip.Reader) ([]string, error) {
+// ingest saves the drives in an upload. g is the guest phone sending it, or "". A guest can't replace a
+// drive or rename a car that belongs to someone else; anyone else re-sending a drive keeps its uploader.
+func (s *server) ingest(z *zip.Reader, g string) ([]string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -262,7 +279,8 @@ func (s *server) ingest(z *zip.Reader) ([]string, error) {
 			return nil, errors.New("cars.json is not valid")
 		}
 		for _, c := range cs {
-			if _, err := tx.Exec(`INSERT INTO cars VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,tyre=excluded.tyre`, c.ID, c.Name, c.Tyre); err != nil {
+			if _, err := tx.Exec(`INSERT INTO cars VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,tyre=excluded.tyre
+WHERE ?='' OR NOT EXISTS(SELECT 1 FROM drives d WHERE d.car=cars.id AND d.device<>?)`, c.ID, c.Name, c.Tyre, g, g); err != nil {
 				return nil, err
 			}
 		}
@@ -289,14 +307,20 @@ func (s *server) ingest(z *zip.Reader) ([]string, error) {
 		if json.Unmarshal(sb, &st) != nil || !st.valid() {
 			return nil, errors.New("drive " + m.ID + " has a bad stats.json")
 		}
+		if g != "" {
+			var owner string
+			if tx.QueryRow(`SELECT device FROM drives WHERE id=?`, m.ID).Scan(&owner) == nil && owner != g {
+				return nil, errors.New("drive " + m.ID + " belongs to someone else")
+			}
+		}
 		mk, _ := readZip(z, "drives/"+m.ID+"/marks.csv", 1<<20)
 		fe := ""
 		if len(m.Feel) > 0 && len(m.Feel) < 10 {
 			b, _ := json.Marshal(m.Feel)
 			fe = string(b)
 		}
-		if _, err := tx.Exec(`INSERT INTO drives(id,car,start,end,place,note,tyre,stats,marks,uploaded,feel,auto) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET car=excluded.car,start=excluded.start,end=excluded.end,place=excluded.place,note=excluded.note,tyre=excluded.tyre,stats=excluded.stats,marks=excluded.marks,uploaded=excluded.uploaded,feel=excluded.feel,auto=excluded.auto`,
-			m.ID, m.Car, m.Start, m.End, m.Place, m.Note, m.Tyre, string(sb), string(mk), time.Now().UnixMilli(), fe, m.Auto); err != nil {
+		if _, err := tx.Exec(`INSERT INTO drives(id,car,start,end,place,note,tyre,stats,marks,uploaded,feel,auto,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET car=excluded.car,start=excluded.start,end=excluded.end,place=excluded.place,note=excluded.note,tyre=excluded.tyre,stats=excluded.stats,marks=excluded.marks,uploaded=excluded.uploaded,feel=excluded.feel,auto=excluded.auto`,
+			m.ID, m.Car, m.Start, m.End, m.Place, m.Note, m.Tyre, string(sb), string(mk), time.Now().UnixMilli(), fe, m.Auto, g); err != nil {
 			return nil, err
 		}
 		ids = append(ids, m.ID)
@@ -446,11 +470,12 @@ type query struct {
 	car, place string
 	from, to   int64
 	lo, hi     int
-	auto       int // -1 any, 1 started by itself, 0 started by hand
+	auto       int    // -1 any, 1 started by itself, 0 started by hand
+	guest      string // a guest phone sees only the drives it uploaded; "" sees all
 }
 
 func parse(r *http.Request) (query, error) {
-	v, q := r.URL.Query(), query{to: math.MaxInt64, lo: 10, hi: 80, auto: -1}
+	v, q := r.URL.Query(), query{to: math.MaxInt64, lo: 10, hi: 80, auto: -1, guest: guest(r)}
 	switch v.Get("auto") {
 	case "":
 	case "true":
@@ -486,7 +511,7 @@ func parse(r *http.Request) (query, error) {
 }
 func (s *server) load(q query, id string) ([]drive, error) {
 	rows, err := s.db.Query(`SELECT d.id,d.car,COALESCE(c.name,d.car),d.start,d.end,d.place,d.note,COALESCE(NULLIF(d.tyre,''),c.tyre,''),d.stats,d.marks,d.feel,d.auto FROM drives d LEFT JOIN cars c ON c.id=d.car
-WHERE (?='' OR d.id=?) AND (?='' OR d.car=? OR c.name=? COLLATE NOCASE) AND (?='' OR d.place=?) AND d.start BETWEEN ? AND ? AND (?<0 OR d.auto=?) ORDER BY d.start DESC`, id, id, q.car, q.car, q.car, q.place, q.place, q.from, q.to, q.auto, q.auto)
+WHERE (?='' OR d.id=?) AND (?='' OR d.car=? OR c.name=? COLLATE NOCASE) AND (?='' OR d.place=?) AND d.start BETWEEN ? AND ? AND (?<0 OR d.auto=?) AND (?='' OR d.device=?) ORDER BY d.start DESC`, id, id, q.car, q.car, q.car, q.place, q.place, q.from, q.to, q.auto, q.auto, q.guest, q.guest)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +558,7 @@ func (s *server) one(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	ds, err := s.load(query{to: math.MaxInt64, auto: -1}, r.PathValue("id"))
+	ds, err := s.load(query{to: math.MaxInt64, auto: -1, guest: guest(r)}, r.PathValue("id"))
 	if err != nil {
 		fail(w, 500, "database")
 		return
@@ -566,7 +591,9 @@ func (s *server) average(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"car": q.car, "drives": len(ds), "summary": summarise(t, q.lo, q.hi, true)})
 }
 func (s *server) cars(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT c.id,c.name,c.tyre,(SELECT COUNT(*) FROM drives d WHERE d.car=c.id) FROM cars c ORDER BY c.name`)
+	g := guest(r) // a guest phone sees only the cars of its own drives
+	rows, err := s.db.Query(`SELECT c.id,c.name,c.tyre,(SELECT COUNT(*) FROM drives d WHERE d.car=c.id AND (?='' OR d.device=?)) n FROM cars c
+WHERE ?='' OR EXISTS(SELECT 1 FROM drives d WHERE d.car=c.id AND d.device=?) ORDER BY c.name`, g, g, g, g)
 	if err != nil {
 		fail(w, 500, "database")
 		return
@@ -584,6 +611,10 @@ func (s *server) cars(w http.ResponseWriter, r *http.Request) {
 func (s *server) rawGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !idRe.MatchString(id) {
+		fail(w, 404, "no such drive")
+		return
+	}
+	if !s.mayTouch(r, id) {
 		fail(w, 404, "no such drive")
 		return
 	}
@@ -621,6 +652,10 @@ func (s *server) readTrack(id string) ([]point, error) {
 func (s *server) track(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !idRe.MatchString(id) {
+		fail(w, 404, "no such drive")
+		return
+	}
+	if !s.mayTouch(r, id) {
 		fail(w, 404, "no such drive")
 		return
 	}
@@ -712,6 +747,10 @@ func (s *server) del(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "no such drive")
 		return
 	}
+	if !s.mayTouch(r, id) {
+		fail(w, 404, "no such drive")
+		return
+	}
 	x, err := s.db.Exec(`DELETE FROM drives WHERE id=?`, id)
 	if err != nil {
 		fail(w, 500, "database")
@@ -743,16 +782,19 @@ func (s *server) routes() http.Handler {
 	m.HandleFunc("GET /api/shares", s.shareList)
 	m.HandleFunc("DELETE /api/shares/{id}", s.shareDelete)
 	m.HandleFunc("GET /api/export.zip", s.export)
-	m.HandleFunc("GET /app.apk", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
-		w.Header().Set("Content-Disposition", `attachment; filename="buzzlab.apk"`)
-		http.ServeFile(w, r, env("BUZZ_APK", "/buzzlab.apk"))
-	})
+	m.HandleFunc("GET /app.apk", serveApk)
+	m.HandleFunc("GET /app/latest.apk", serveApk)
+	m.HandleFunc("GET /app/latest.json", s.latestInfo)
 	m.HandleFunc("DELETE /api/drives/{id}", s.del)
 	m.HandleFunc("GET /api/average", s.average)
+	m.HandleFunc("GET /invites", s.invitesView)
+	m.HandleFunc("GET /api/invites", s.inviteList)
+	m.HandleFunc("POST /api/invites", s.inviteCreate)
+	m.HandleFunc("DELETE /api/invites/{id}", s.inviteDelete)
 	pub := http.NewServeMux() // reachable without the login, only by its random key
 	pub.HandleFunc("GET /s/{token}", s.shareView)
 	pub.HandleFunc("POST /s/{token}/data", s.shareData)
+	pub.HandleFunc("GET /i/{token}", s.inviteView)
 	pub.HandleFunc("GET /login", s.loginView)
 	pub.HandleFunc("GET /auth/google", s.googleStart)
 	pub.HandleFunc("GET /auth/callback", s.googleCallback)
@@ -761,9 +803,11 @@ func (s *server) routes() http.Handler {
 	pub.HandleFunc("POST /auth/app", s.appAllow)
 	pub.HandleFunc("POST /auth/app/token", s.appToken)
 	pub.HandleFunc("POST /auth/app/signout", s.appSignOut)
+	pub.HandleFunc("POST /auth/app/invite", s.appInvite)
+	pub.HandleFunc("GET /i/{token}/app.apk", s.inviteApk)
 	private := s.auth(m)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/s/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/login" {
+		if strings.HasPrefix(r.URL.Path, "/s/") || strings.HasPrefix(r.URL.Path, "/i/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/login" {
 			pub.ServeHTTP(w, r)
 			return
 		}

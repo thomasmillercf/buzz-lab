@@ -107,7 +107,11 @@ func (s *server) googleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state, verifier, nonce := random(24), random(32), random(24)
 	next := base64.RawURLEncoding.EncodeToString([]byte(safeNext(r.URL.Query().Get("next"))))
-	s.setCookie(w, oauthCookie, state+"."+verifier+"."+nonce+"."+next, "/auth/", 600)
+	inv := r.URL.Query().Get("invite") // accepted at the callback, once Google says who this is
+	if !inviteRe.MatchString(inv) {
+		inv = ""
+	}
+	s.setCookie(w, oauthCookie, state+"."+verifier+"."+nonce+"."+next+"."+inv, "/auth/", 600)
 	ch := sha256.Sum256([]byte(verifier))
 	q := url.Values{
 		"client_id": {g.id}, "redirect_uri": {g.base + "/auth/callback"}, "response_type": {"code"},
@@ -174,7 +178,7 @@ func (s *server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	part := strings.Split(ck.Value, ".")
 	q := r.URL.Query()
-	if len(part) != 4 || q.Get("code") == "" || subtle.ConstantTimeCompare([]byte(part[0]), []byte(q.Get("state"))) != 1 {
+	if len(part) < 4 || len(part) > 5 || q.Get("code") == "" || subtle.ConstantTimeCompare([]byte(part[0]), []byte(q.Get("state"))) != 1 {
 		s.note(ip)
 		back("failed")
 		return
@@ -194,7 +198,7 @@ func (s *server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		s.note(ip)
 		back("failed")
 		return
-	case !c.Verified || !g.emails[email]:
+	case !c.Verified || (!s.allowed(email) && (len(part) < 5 || !s.claimInvite(part[4], email))):
 		log.Printf("google sign-in refused for %s", email)
 		s.note(ip)
 		back("denied")
